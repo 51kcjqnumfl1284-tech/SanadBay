@@ -1,6 +1,18 @@
 <?php
-/** SANAD BAY - العميل المشترك للمزودين الستة */
+/** SANAD BAY - العميل المشترك للمزودين. 1-6 مدمجة، وما بعدها يضيفها المالك من اللوحة */
 require_once __DIR__ . '/bootstrap.php';
+
+/** تعديلات المالك: رقم المصدر => [name,url,key,active,deleted] */
+function providers_conf() { return data_json('providers.json', true); }
+function provider_save($n, array $fields) {
+    $lock = sanad_lock('providers');
+    $all = providers_conf();
+    $all[$n] = array_merge($all[$n] ?? [], $fields);
+    unset($all[$n]['deleted']);
+    data_write('providers.json', json_encode((object) $all));
+    flock($lock, LOCK_UN);
+}
+function provider_delete($n) { state_put('providers.json', (string) $n, ['deleted' => true]); }
 
 class SmmProvider
 {
@@ -9,14 +21,23 @@ class SmmProvider
     public $id = 0;
     /** true إذا تأكدنا أن آخر طلب لم يصل إلى المزود */
     public $not_sent = false;
+    private $conf = [];
 
-    public function __construct() {
-        $this->api_key = env("PROVIDER_{$this->id}_KEY");
-        $url = env("PROVIDER_{$this->id}_URL");
+    public function __construct($id = null) {
+        if ($id !== null) { $this->id = (int) $id; }
+        $this->conf = providers_conf()[$this->id] ?? [];
+        $this->api_key = (string) ($this->conf['key'] ?? env("PROVIDER_{$this->id}_KEY"));
+        $url = (string) ($this->conf['url'] ?? env("PROVIDER_{$this->id}_URL"));
         if ($url !== '' && (stripos($url, 'https://') === 0 || is_testing())) { $this->api_url = $url; }
+        if (!empty($this->conf['deleted'])) { $this->api_key = ''; }
     }
-    public function host() { return parse_url($this->api_url, PHP_URL_HOST); }
-    public function configured() { return $this->api_key !== ''; }
+    public function host() { return (string) parse_url($this->api_url, PHP_URL_HOST); }
+    public function name() { return (string) ($this->conf['name'] ?? ($this->host() . " (#{$this->id})")); }
+    public function configured() { return $this->api_key !== '' && $this->api_url !== ''; }
+    public function active() { return ($this->conf['active'] ?? true) && empty($this->conf['deleted']); }
+    /** جاهز لاستقبال طلبات جديدة */
+    public function usable() { return $this->active() && $this->configured(); }
+    public function deleted() { return !empty($this->conf['deleted']); }
 
     public function order($data) { return $this->call(array_merge(['action' => 'add'], $data)); }
     public function status($order_id) { return $this->call(['action' => 'status', 'order' => $order_id]); }
@@ -42,7 +63,7 @@ class SmmProvider
         $raw = curl_exec($ch);
         if ($raw === false) {
             $this->not_sent = curl_getinfo($ch, CURLINFO_REQUEST_SIZE) == 0;
-            log_event('provider', "api {$this->id} {$post['action']}: " . curl_error($ch));
+            log_event('provider', "api {$this->id} {$post['action']}: " . str_replace($this->api_key, '[KEY]', curl_error($ch)));
             curl_close($ch);
             return null;
         }
@@ -54,10 +75,24 @@ class SmmProvider
     }
 }
 
-/** يعيد كائن المزود 1..6 أو null */
+/** يعيد كائن المصدر أو null */
 function provider($n) {
-    if (!preg_match('/^[1-6]$/', (string) $n)) { return null; }
-    require_once __DIR__ . "/apifiles/$n.php";
-    $class = $n == 1 ? 'Api' : "Api$n";
-    return new $class();
+    if (!preg_match('/^[1-9]\d?$/', (string) $n)) { return null; }
+    if ($n <= 6) {
+        require_once __DIR__ . "/apifiles/$n.php";
+        $class = $n == 1 ? 'Api' : "Api$n";
+        $p = new $class();
+    } else {
+        if (!isset(providers_conf()[$n])) { return null; }
+        $p = new SmmProvider($n);
+    }
+    return $p->deleted() ? null : $p;
+}
+/** رقم => مصدر */
+function provider_list() {
+    $ids = array_unique(array_merge(range(1, 6), array_map('intval', array_keys(providers_conf()))));
+    sort($ids);
+    $out = [];
+    foreach ($ids as $n) { if ($p = provider($n)) { $out[$n] = $p; } }
+    return $out;
 }

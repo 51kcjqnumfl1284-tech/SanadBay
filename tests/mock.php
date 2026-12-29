@@ -7,14 +7,33 @@ $post = $_POST;
 function logit($row) { global $dir; file_put_contents("$dir/calls.jsonl", json_encode($row, JSON_UNESCAPED_UNICODE) . "\n", FILE_APPEND | LOCK_EX); }
 header('Content-Type: application/json');
 if (preg_match('#^/bot[^/]+/(\w+)$#', $path, $m)) {
-    foreach ($_FILES as $k => $f) { $post[$k] = ['file' => $f['name'], 'content' => file_get_contents($f['tmp_name'])]; }
+    foreach ($_FILES as $k => $f) {
+        $bytes = file_get_contents($f['tmp_name']);
+        if (!preg_match('//u', $bytes)) { file_put_contents("$dir/lastdoc", $bytes); $bytes = '[binary]'; }
+        $post[$k] = ['file' => $f['name'], 'content' => $bytes];
+    }
     logit(['t' => 'tg', 'method' => $m[1], 'data' => $post]);
+    /* حدود Telegram الحقيقية: تجاوزها يرفض الرسالة كلها */
+    $bad = [];
+    if (mb_strlen($post['text'] ?? '') > ($m[1] === 'answerCallbackQuery' ? 200 : 4096)) { $bad[] = 'text too long'; }
+    if (strtolower($m[1]) === 'sendmessage' && ($post['text'] ?? '') === '') { $bad[] = 'empty text'; }
+    foreach (json_decode($post['reply_markup'] ?? '', true)['inline_keyboard'] ?? [] as $row) {
+        foreach ($row as $b) {
+            if (($b['text'] ?? '') === '') { $bad[] = 'empty button'; }
+            if (isset($b['callback_data']) && (strlen($b['callback_data']) > 64 || $b['callback_data'] === '')) { $bad[] = 'BUTTON_DATA_INVALID ' . $b['callback_data']; }
+        }
+    }
+    if ($bad) { logit(['t' => 'bad', 'method' => $m[1], 'why' => $bad]); echo json_encode(['ok' => false, 'description' => 'Bad Request: ' . $bad[0]]); exit; }
+    if ($m[1] === 'getFile') { echo json_encode(['ok' => true, 'result' => ['file_path' => 'documents/' . $post['file_id']]]); exit; }
+    if ($m[1] === 'getChat') { echo json_encode(['ok' => true, 'result' => ['first_name' => 'عميل', 'username' => 'u' . $post['chat_id']]]); exit; }
+    if ($m[1] === 'copyMessage' && in_array($post['chat_id'], $ctl['blocked'] ?? [])) { echo '{"ok":false,"description":"Forbidden: bot was blocked by the user"}'; exit; }
     if ($m[1] === 'getChatMember') { echo json_encode(['ok' => true, 'result' => ['status' => $ctl['member'] ?? 'member']]); exit; }
     if ($m[1] === 'getMe') { echo '{"ok":true,"result":{"id":1}}'; exit; }
     if (!empty($ctl['noinline']) && strpos($post['reply_markup'] ?? '', 'switch_inline_query') !== false) { echo json_encode(['ok' => false, 'description' => 'Bad Request: BUTTON_TYPE_INVALID']); exit; }
     if (isset($post['parse_mode']) && strpos($post['text'] ?? '', 'BAD_MD') !== false) { echo json_encode(['ok' => false, 'description' => "Bad Request: can't parse entities"]); exit; }
     echo json_encode(['ok' => true, 'result' => ['message_id' => random_int(10, 999999)]]); exit;
 }
+if (preg_match('#^/file/bot[^/]+/documents/([\w-]+)$#', $path, $m)) { readfile("$dir/files/{$m[1]}"); exit; }
 if (preg_match('#^/p(\d)$#', $path, $m)) {
     $n = $m[1]; $a = $post['action'] ?? '';
     logit(['t' => 'prov', 'n' => (int) $n, 'data' => $post]);

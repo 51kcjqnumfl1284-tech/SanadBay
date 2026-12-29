@@ -4,6 +4,8 @@ require_once __DIR__ . '/val.php';
 require_once __DIR__ . '/telegram.php';
 require_once __DIR__ . '/orders.php';
 require_once __DIR__ . '/providers.php';
+require_once __DIR__ . '/settings.php';
+require_once __DIR__ . '/backup_lib.php';
 
 if (PHP_SAPI !== 'cli' && !defined('SANAD_CRON_AUTHORIZED')) { http_response_code(403); exit; }
 if (!defined('API_KEY')) { define('API_KEY', $API_KEY); }
@@ -44,7 +46,7 @@ foreach (array_slice($sq, 0, $limit) as $array) {
     }
     bot('sendMessage', ['chat_id' => $o['user'], 'text' => $capt, 'parse_mode' => 'markdown',
         'disable_web_page_preview' => true, 'reply_to_message_id' => $o['ms_user'], 'allow_sending_without_reply' => true]);
-    foreach ($adminss as $one) {
+    foreach (cfg('notify_orders') !== 'off' ? admins_with('orders') : [] as $one) {
         bot('sendMessage', ['chat_id' => $one, 'text' => $capt, 'parse_mode' => 'markdown', 'disable_web_page_preview' => true]);
     }
 }
@@ -53,11 +55,38 @@ foreach (array_slice($sq, 0, $limit) as $array) {
 $stuck = $sql->query("SELECT id FROM sanad_order_intents WHERE status='reserved' AND created_at < (NOW() - INTERVAL 10 MINUTE)");
 foreach ($stuck as $s) {
     if ($sql->query("UPDATE sanad_order_intents SET status='unknown' WHERE id=? AND status='reserved'", [$s['id']]) === 1) {
-        foreach ($adminss as $one) {
+        foreach (admins_with('orders') as $one) {
             bot('sendMessage', ['chat_id' => $one, 'text' => "⚠️ طلب معلق يحتاج مراجعة يدوية رقم {$s['id']}\nأرسل /pending"]);
         }
     }
 }
 $sql->query('DELETE FROM sanad_processed_updates WHERE created_at < (NOW() - INTERVAL 7 DAY)');
 data_write('cron_last_run.txt', date('c'));
+
+// الرسائل الجماعية: دفعة في كل دورة، مع حفظ الموضع بعد كل رسالة
+$job = $sql->query("SELECT * FROM sanad_broadcast WHERE status='queued' ORDER BY id LIMIT 1");
+if ($job) {
+    $job = $job[0];
+    $batch = $sql->query('SELECT user FROM users WHERE user > ? ORDER BY user LIMIT 300', [$job['cursor_user']]);
+    foreach ($batch as $u) {
+        if (!$sql->query("SELECT id FROM sanad_broadcast WHERE id=? AND status='queued'", [$job['id']])) { $batch = null; break; }
+        $r = bot('copyMessage', ['chat_id' => $u['user'], 'from_chat_id' => $job['from_chat'], 'message_id' => $job['message_id']]);
+        $col = !empty($r->ok) ? 'sent' : 'failed';
+        $sql->query("UPDATE sanad_broadcast SET $col=$col+1, cursor_user=? WHERE id=?", [$u['user'], $job['id']]);
+        usleep(50000); // أقل من حد Telegram (30 رسالة/ثانية)
+    }
+    if ($batch !== null && count($batch) < 300) {
+        $sql->query("UPDATE sanad_broadcast SET status='done' WHERE id=? AND status='queued'", [$job['id']]);
+        $row = $sql->sql_select('sanad_broadcast', 'id', $job['id']);
+        bot('sendMessage', ['chat_id' => $job['from_chat'], 'text' => "📣 اكتملت الرسالة الجماعية #{$job['id']}\nوصلت: {$row['sent']} · فشلت: {$row['failed']}"]);
+    }
+}
+
+// نسخة يومية للمالك
+if (cfg('auto_backup') === 'on' && $sql->is_sqlite() && cfg('last_auto_backup') !== date('Y-m-d')) {
+    $file = make_backup($db);
+    $r = bot('sendDocument', ['chat_id' => owner_id(), 'document' => new CURLFile($file, 'application/gzip', basename($file)), 'caption' => '🔁 النسخة اليومية لسند باي']);
+    unlink($file);
+    if (!empty($r->ok)) { cfg_set('last_auto_backup', date('Y-m-d')); }
+}
 flock($run_lock, LOCK_UN);
