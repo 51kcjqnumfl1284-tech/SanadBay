@@ -1,0 +1,12 @@
+.env
+.git
+storage/data
+storage/files
+storage/logs
+storage/locks
+**/*.sqlite
+**/*.sqlite-wal
+**/*.sqlite-shm
+tests
+tools
+SANAD_BAY_COMPLETE.zip
