@@ -77,8 +77,11 @@ def test(name, goal, expected):
         print(('PASS ' if ok else 'FAIL ') + name + ('' if ok else f'  -> {actual}'))
         return fn
     return deco
-def fund(u, amount):
-    msg(ADMIN, 'م'); cb(ADMIN, 'addbalance'); msg(ADMIN, str(u)); msg(ADMIN, str(amount))
+def money(op, u, amount):
+    cb(ADMIN, f'a:m.ask:{op}'); msg(ADMIN, str(u)); msg(ADMIN, str(amount)); cb(ADMIN, 'a:m.do')
+def fund(u, amount): money('charge', u, amount)
+def price(key, value): cb(ADMIN, f'a:pr.edit:{key}'); msg(ADMIN, str(value))
+def toasts(): return [c['data'].get('text', '') for c in calls() if c.get('method') == 'answerCallbackQuery' and c['data'].get('text')]
 def start_user(u): msg(u, '/start')
 def order_to_confirm(u, link, qty='1000', serv='101', code='#svc1'):
     cb(u, f'selcetserv|{serv}|{code}'); msg(u, link); msg(u, qty)
@@ -142,26 +145,29 @@ try:
     @test('المحادثات الجماعية', 'تجاهل الأوامر خارج الخاص', 'لا رد')
     def _():
         msg(ADMIN, 'م', chat='group'); return not calls(), len(calls())
-    @test('لوحة المدير', 'المدير المعتمد يفتح اللوحة', 'لوحة بأرصدة 6 مزودين دون مفاتيح')
+    @test('لوحة المدير', 'المدير يفتح اللوحة ويفحص المزودين', 'لوحة + 6 أرصدة دون مفاتيح')
     def _():
         msg(ADMIN, 'م'); t = '\n'.join(texts(ADMIN))
-        return 'لوحة إدارة سند باي' in t and t.count('50.0$') == 6 and 'KEY_SECRET' not in t, t[:80]
+        for n in range(1, 7): cb(ADMIN, f'a:pv.test:{n}'); cb(ADMIN, f'a:pv.v:{n}')
+        every = json.dumps([c for c in calls() if c['t'] == 'tg'], ensure_ascii=False)
+        got = sum('50.0' in x for x in toasts())
+        return 'لوحة إدارة سند باي' in t and got == 6 and 'KEY_SECRET' not in every, f'{got}'
     @test('منع انتحال المدير', 'مستخدم عادي لا ينفذ أوامر الإدارة', 'لا لوحة ولا رصيد ولا تغيير إعداد')
     def _():
-        msg(A, 'م'); msg(A, '/stop'); cb(A, 'addbalance'); msg(A, str(A)); msg(A, '1000')
+        msg(A, 'م'); msg(A, '/stop'); msg(A, '/admin'); cb(A, 'a:m.ask:charge'); msg(A, str(A)); msg(A, '1000'); cb(A, 'a:m.do'); cb(A, 'a:set.run'); cb(A, f'a:ad.add')
         cfg = os.path.exists(T + '/storage/data/config.json')
-        return coin(A) == 0 and not cfg and not any('لوحة' in x for x in texts(A)), f'coin={coin(A)} cfg={cfg}'
+        return coin(A) == 0 and not cfg and not any('لوحة إدارة' in x for x in texts(A)), f'coin={coin(A)} cfg={cfg}'
     @test('الشحن اليدوي من المدير', 'إضافة رصيد وتسجيله', 'رصيد 10 وسجل في ledger')
     def _():
         fund(A, 10); l = one(f"SELECT COUNT(*) FROM sanad_ledger WHERE user='{A}' AND reason='admin_charge'")
         return coin(A) == 10 and l == '1', f'coin={coin(A)} ledger={l}'
     @test('رفض مبالغ الإدارة غير الصالحة', 'سالب أو نص', 'لا تغيير')
     def _():
-        msg(ADMIN, 'م'); cb(ADMIN, 'addbalance'); msg(ADMIN, str(A)); msg(ADMIN, '-5'); msg(ADMIN, 'abc'); cb(ADMIN, 'back')
+        cb(ADMIN, 'a:m.ask:charge'); msg(ADMIN, str(A)); msg(ADMIN, '-5'); msg(ADMIN, 'abc'); cb(ADMIN, 'a:m.do'); cb(ADMIN, 'a:x')
         return coin(A) == 10, coin(A)
     @test('خصم الرصيد من المدير', 'حذف رصيد', '10 - 1 ثم إرجاعه')
     def _():
-        msg(ADMIN, 'م'); cb(ADMIN, 'delbalance'); msg(ADMIN, str(A)); msg(ADMIN, '1'); c = coin(A); fund(A, 1)
+        money('deduct', A, 1); c = coin(A); fund(A, 1)
         return c == 9 and coin(A) == 10, f'{c} -> {coin(A)}'
     @test('تنفيذ الطلب عبر المزودين 1-6', 'إرسال وتسجيل وخصم مرة واحدة لكل مزود', '6 طلبات، خصم 18')
     def _():
@@ -198,7 +204,7 @@ try:
         return len(a) == 1 and a[0]['data']['service'] == '101' and round(before - coin(A), 6) == PRICE, f'debit={before - coin(A)}'
     @test('رصيد غير كاف عند التأكيد', 'رصيد تغير بين العرض والتأكيد', 'لا طلب ولا رصيد سالب')
     def _():
-        start_user(C); fund(C, 3); order_to_confirm(C, 'https://t.me/c1'); msg(ADMIN, 'م'); cb(ADMIN, 'delbalance'); msg(ADMIN, str(C)); msg(ADMIN, '2'); clear(); cb(C, 'done')
+        start_user(C); fund(C, 3); order_to_confirm(C, 'https://t.me/c1'); money('deduct', C, 2); clear(); cb(C, 'done')
         return not adds() and coin(C) == 1, f'adds={len(adds())} coin={coin(C)}'
     @test('رفض المزود', 'خطأ صريح عند إنشاء الطلب', 'لا خصم نهائي، الرابط متاح ثانية')
     def _():
@@ -252,7 +258,7 @@ try:
         return d1 == 0.75 and d2 == PRICE, f'{d1} {d2}'
     @test('تحويل الرصيد', 'خصم المرسل وإضافة المستلم مع العمولة', 'مجموع محفوظ ناقص العمولة')
     def _():
-        msg(ADMIN, 'م'); cb(ADMIN, 'sel'); msg(ADMIN, '10'); a, b = coin(A), coin(B)
+        price('sel', 10); a, b = coin(A), coin(B)
         cb(A, 'sendmoney'); msg(A, str(B)); msg(A, '2')
         return round(a - coin(A), 6) == 2 and round(coin(B) - b, 6) == 1.8, f'{a - coin(A)} {coin(B) - b}'
     @test('تحويلات غير صالحة', 'سالب/أكبر من الرصيد/للنفس/مجهول', 'لا تغيير')
@@ -267,20 +273,20 @@ try:
         for p in ["usd', coin='999999", "x' OR '1'='1"]: cb(A, f'selectcoin|{p}')
         cb(A, "selcetcoll|x' OR '1'='1"); cb(A, "selcetserv|101|x'; DROP TABLE users;--")
         msg(A, '/start'); cb(A, 'selcetserv|101|#svc1'); msg(A, "https://t.me/a'),('1"); msg(ADMIN, "/get_user 1' OR '1'='1")
-        msg(ADMIN, 'م'); cb(ADMIN, 'addcoll'); msg(ADMIN, "قسم ' \" ; DROP TABLE users; --"); msg(ADMIN, "وصف'"); msg(ADMIN, '/ok')
+        cb(ADMIN, 'a:sv.addc'); msg(ADMIN, "قسم ' \" ; DROP TABLE users; --"); msg(ADMIN, "وصف'")
         stored = one("SELECT COUNT(*) FROM buttons WHERE name LIKE '%DROP TABLE%'")
         return db('SELECT user,coin FROM users ORDER BY user') == before and stored == '1', f'stored_as_text={stored}'
     @test('أقسام وخدمات من اللوحة', 'إضافة قسم فرعي وخدمة ثم حذفها', 'تظهر ثم تختفي')
     def _():
-        msg(ADMIN, 'م'); cb(ADMIN, 'adddivi'); cb(ADMIN, 'codedivi|#sec1'); msg(ADMIN, 'قسم اختبار'); msg(ADMIN, 'وصف')
+        cb(ADMIN, 'a:sv.addd:#sec1'); msg(ADMIN, 'قسم اختبار'); msg(ADMIN, 'وصف')
         d = one("SELECT code FROM divi WHERE name='قسم اختبار'")
-        cb(ADMIN, 'addserv'); cb(ADMIN, f'codeserv|{d}'); [msg(ADMIN, x) for x in ['خدمة اختبار', '101', '2', 'وصف', '20']]
-        n1 = one("SELECT COUNT(*) FROM serv WHERE name='خدمة اختبار'"); cb(ADMIN, f'deldiviserv|{d}')
+        cb(ADMIN, f'a:sv.adds:{d}'); msg(ADMIN, 'خدمة اختبار'); msg(ADMIN, '101'); cb(ADMIN, 'a:sv.newapi:2'); msg(ADMIN, 'وصف'); msg(ADMIN, '20')
+        n1 = one("SELECT COUNT(*) FROM serv WHERE name='خدمة اختبار'"); cb(ADMIN, f'a:sv.delok:d:{d}')
         n2 = one("SELECT COUNT(*) FROM serv WHERE name='خدمة اختبار'")
         return n1 == '1' and n2 == '0', f'{n1} {n2}'
     @test('الإحالة والتحقق', 'دعوة، تحقق جهة اتصال، مكافأة مرة، ثم عمولة 2%', 'مكافأة 0.5 ثم 2% من الشحن')
     def _():
-        msg(ADMIN, 'م'); cb(ADMIN, 'addinvite'); msg(ADMIN, '0.5'); N = 555555; a = coin(A)
+        price('invite', '0.5'); N = 555555; a = coin(A)
         msg(N, f'/start {A}'); msg(N, contact={'user_id': N, 'phone_number': '967700000000'}); d1 = round(coin(A) - a, 6)
         msg(N, contact={'user_id': N, 'phone_number': '967700000000'}); d2 = round(coin(A) - a, 6); msg(N, '/start'); a2 = coin(A); fund(N, 100)
         ref = one(f"SELECT fromuser FROM users WHERE user='{N}'")
@@ -368,6 +374,7 @@ try:
      def _():
          db('ALTER TABLE users DROP COLUMN id'); fund(A, 5); a, b = coin(A), coin(B); cb(A, 'sendmoney'); msg(A, str(B)); msg(A, '1')
          return round(a - coin(A), 6) == 1 and coin(B) > b, f'{a - coin(A)}'
+    exec(open(os.path.join(ROOT, 'tests/panel.py'), encoding='utf-8').read())
 finally:
     for p in procs: p.terminate()
 

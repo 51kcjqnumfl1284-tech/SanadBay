@@ -11,7 +11,7 @@ if ($driver === 'sqlite') {
         PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
         PDO::ATTR_TIMEOUT => 15, // انتظار قفل الكتابة
     ]);
-    if (!$db->query("SELECT 1 FROM sqlite_master WHERE name='sanad_processed_updates'")->fetch()) {
+    if (!$db->query("SELECT 1 FROM sqlite_master WHERE name='sanad_broadcast'")->fetch()) {
         $db->exec('PRAGMA journal_mode=WAL');
         $db->exec(file_get_contents(SANAD_ROOT . '/database/schema.sqlite.sql'));
     }
